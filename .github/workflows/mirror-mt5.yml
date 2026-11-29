@@ -2,11 +2,12 @@ name: Mirror MT5 Setup
 
 on:
   schedule:
-    - cron: "0 3 * * *"   # tiap hari jam 03:00 UTC
-  workflow_dispatch:        # bisa dijalankan manual
+    - cron: "0 3 * * *"   # tiap hari 03:00 UTC
+  workflow_dispatch:        # tetap bisa dijalankan manual
 
 permissions:
   contents: write
+  actions: write            # untuk langkah keepalive
 
 jobs:
   mirror:
@@ -19,8 +20,12 @@ jobs:
         run: |
           curl -fL --retry 3 -o mt5setup.exe \
             https://download.mql5.com/cdn/web/metaquotes.ltd/mt5/mt5setup.exe
-          ls -l mt5setup.exe
-          sha256sum mt5setup.exe | tee sha256.txt
+          # pastikan file valid (header "MZ" dan > 100 KB)
+          test "$(head -c 2 mt5setup.exe)" = "MZ"
+          test "$(stat -c%s mt5setup.exe)" -gt 100000
+          NEW=$(sha256sum mt5setup.exe | cut -d' ' -f1)
+          echo "NEW_SHA=$NEW" >> "$GITHUB_ENV"
+          echo "Hash baru: $NEW"
 
       - name: Pastikan release 'latest' ada
         run: |
@@ -29,10 +34,28 @@ jobs:
             --title "MT5 Setup (latest)" \
             --notes "Mirror mt5setup.exe"
 
-      - name: Upload (timpa file lama)
+      - name: Bandingkan dengan versi di release
+        run: |
+          OLD=$(gh release view latest --repo "$REPO" --json body -q .body \
+                | grep -oE 'SHA256: [0-9a-f]{64}' | cut -d' ' -f2 || true)
+          echo "Hash lama: $OLD"
+          if [ "$OLD" = "$NEW_SHA" ]; then
+            echo "CHANGED=false" >> "$GITHUB_ENV"
+            echo "File tidak berubah, lewati upload."
+          else
+            echo "CHANGED=true" >> "$GITHUB_ENV"
+            echo "File berubah, akan diupload."
+          fi
+
+      - name: Upload kalau ada perubahan
+        if: env.CHANGED == 'true'
         run: |
           gh release upload latest mt5setup.exe --clobber --repo "$REPO"
-          gh release edit latest --repo "$REPO" \
-            --notes "Mirror mt5setup.exe
-          Updated: $(date -u +'%Y-%m-%d %H:%M UTC')
-          SHA256: $(cut -d' ' -f1 sha256.txt)"
+          NOTES=$(printf 'Mirror mt5setup.exe\nUpdated: %s\nSHA256: %s' \
+                  "$(date -u +'%Y-%m-%d %H:%M UTC')" "$NEW_SHA")
+          gh release edit latest --repo "$REPO" --notes "$NOTES"
+
+      - name: Keepalive (cegah jadwal dimatikan GitHub)
+        run: |
+          WF=$(basename "$GITHUB_WORKFLOW_REF" | cut -d@ -f1)
+          gh api -X PUT "repos/$REPO/actions/workflows/$WF/enable" || true
