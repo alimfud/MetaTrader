@@ -1,0 +1,38 @@
+name: Mirror MT5 Setup
+
+on:
+  schedule:
+    - cron: "0 3 * * *"   # tiap hari jam 03:00 UTC
+  workflow_dispatch:        # bisa dijalankan manual
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Download dari MetaQuotes
+        run: |
+          curl -fL --retry 3 -o mt5setup.exe \
+            https://download.mql5.com/cdn/web/metaquotes.ltd/mt5/mt5setup.exe
+          ls -l mt5setup.exe
+          sha256sum mt5setup.exe | tee sha256.txt
+
+      - name: Pastikan release 'latest' ada
+        run: |
+          gh release view latest --repo "$REPO" >/dev/null 2>&1 || \
+          gh release create latest --repo "$REPO" \
+            --title "MT5 Setup (latest)" \
+            --notes "Mirror mt5setup.exe"
+
+      - name: Upload (timpa file lama)
+        run: |
+          gh release upload latest mt5setup.exe --clobber --repo "$REPO"
+          gh release edit latest --repo "$REPO" \
+            --notes "Mirror mt5setup.exe
+          Updated: $(date -u +'%Y-%m-%d %H:%M UTC')
+          SHA256: $(cut -d' ' -f1 sha256.txt)"
